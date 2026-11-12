@@ -9,9 +9,16 @@ function parseLimit(value) {
   return Math.min(Math.max(parsed, 1), MAX_LIMIT);
 }
 
+function parseOffset(value) {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isInteger(parsed) || parsed < 0) return 0;
+  return parsed;
+}
+
 export default function registerLeaderboardRoutes(app) {
   app.get("/api/leaderboard", async (req, res) => {
     const limit = parseLimit(req.query?.limit);
+    const offset = parseOffset(req.query?.offset);
 
     try {
       const result = await query(
@@ -31,12 +38,23 @@ export default function registerLeaderboardRoutes(app) {
           JOIN users ON users.id = ratings.user_id
           WHERE users.deleted_at IS NULL
           ORDER BY ratings.rating DESC, users.created_at ASC, users.id ASC
-          LIMIT $1
+          LIMIT $1 OFFSET $2
         `,
-        [limit]
+        [limit, offset]
+      );
+      const totalResult = await query(
+        `
+          SELECT COUNT(*) AS total
+          FROM ratings
+          JOIN users ON users.id = ratings.user_id
+          WHERE users.deleted_at IS NULL
+        `
       );
 
       res.json({
+        total: Number(totalResult.rows[0]?.total ?? 0),
+        limit,
+        offset,
         leaderboard: result.rows.map((row) => ({
           rank: Number(row.rank),
           userId: row.id,
