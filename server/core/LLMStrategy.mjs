@@ -216,6 +216,14 @@ function formatCard(card) {
   return `${card.value}${card.suit}`;
 }
 
+function parseLenient(block) {
+  try {
+    return JSON.parse(block);
+  } catch {
+    return JSON.parse(quoteBareCards(block));
+  }
+}
+
 /** Every balanced {...} block in the text, ignoring braces inside JSON strings. */
 function extractJsonObjects(text) {
   const blocks = [];
@@ -241,6 +249,11 @@ function extractJsonObjects(text) {
   return blocks;
 }
 
+/** Models sometimes forget the quotes: "cards":[5♣, 10♥]. Add them back. */
+function quoteBareCards(json) {
+  return json.replace(/([[,]\s*)((?:10|[2-9JQKA])[♠♥♦♣])(?=\s*[,\]])/g, '$1"$2"');
+}
+
 /**
  * Read the model's move. Models sometimes answer, notice a mistake and answer again
  * ("{...} Correction: ... {...}"), so the LAST well-formed move is the one they meant.
@@ -250,7 +263,7 @@ export function parseModelResponse(content) {
 
   for (const block of extractJsonObjects(content).reverse()) {
     try {
-      const parsed = JSON.parse(block);
+      const parsed = parseLenient(block);
       if (parsed.action !== 'play' && parsed.action !== 'pass') continue;
       if (typeof parsed.explanation === 'string' && parsed.explanation.length > 100) {
         parsed.explanation = parsed.explanation.substring(0, 97) + '...';

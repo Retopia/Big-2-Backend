@@ -62,3 +62,11 @@ test("LLM parser handles fences, braces in strings, trailing junk and garbage", 
   assert.equal(parseModelResponse('{"foo":1}'), null);
   assert.equal(parseModelResponse(undefined), null);
 });
+
+test("LLM parser accepts cards the model forgot to quote", () => {
+  // Real Haiku reply from staging, shortened.
+  const reply = '{"action":"play","cards":[5♣, 6♥, 7♠, 3♦, 10♥],"explanation":"leaves A♦A♠, K♠,J♣"}';
+  const move = parseModelResponse(reply);
+  assert.deepEqual(move.cards, ["5♣", "6♥", "7♠", "3♦", "10♥"]);
+  assert.equal(move.explanation, "leaves A♦A♠, K♠,J♣");
+});
