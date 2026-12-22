@@ -249,9 +249,15 @@ function extractJsonObjects(text) {
   return blocks;
 }
 
-/** Models sometimes forget the quotes: "cards":[5♣, 10♥]. Add them back. */
+/**
+ * Models sometimes forget the quotes: "cards":[5♣, 10♥]. Add them back, but only inside
+ * the list: the explanation often mentions cards too.
+ */
 function quoteBareCards(json) {
-  return json.replace(/([[,]\s*)((?:10|[2-9JQKA])[♠♥♦♣])(?=\s*[,\]])/g, '$1"$2"');
+  return json.replace(/"cards"\s*:\s*\[([^\]]*)\]/, (_match, list) => {
+    const cards = list.match(/(?:10|[2-9JQKA])[♠♥♦♣]/g) || [];
+    return `"cards":${JSON.stringify(cards)}`;
+  });
 }
 
 /**
