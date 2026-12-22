@@ -8,10 +8,12 @@ import registerAuthRoutes from "./authRoutes.mjs";
 import registerLeaderboardRoutes from "./leaderboardRoutes.mjs";
 import registerProfileRoutes from "./profileRoutes.mjs";
 import { initDatabase } from "./db.mjs";
+import { releaseInterruptedAttempts } from "./services/dailyService.mjs";
 import * as dotenv from "dotenv";
 
 dotenv.config();
 await initDatabase();
+await releaseInterruptedAttempts();
 
 const PORT = Number.parseInt(process.env.PORT, 10) || 3002;
 const app = express();

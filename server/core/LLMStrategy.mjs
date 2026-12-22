@@ -111,6 +111,7 @@ export async function decideMove(aiHand, lastPlayedHand, gameState = {}) {
     const parsed = parseModelResponse(content);
 
     if (!parsed) {
+      console.error('Unparseable LLM reply:', String(content).slice(0, 300));
       throw new Error('Unable to parse model response.');
     }
 
@@ -215,31 +216,51 @@ function formatCard(card) {
   return `${card.value}${card.suit}`;
 }
 
-function parseModelResponse(content) {
-  if (typeof content !== 'string') {
-    return null;
-  }
+/** Every balanced {...} block in the text, ignoring braces inside JSON strings. */
+function extractJsonObjects(text) {
+  const blocks = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
 
-  const sanitized = content
-    .replace(/```json/gi, '')
-    .replace(/```/g, '')
-    .trim();
-
-  const jsonMatch = sanitized.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(jsonMatch[0]);
-    // Truncate explanation if it's too long
-    if (parsed.explanation && parsed.explanation.length > 100) {
-      parsed.explanation = parsed.explanation.substring(0, 97) + '...';
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (char === '\\') i++;
+      else if (char === '"') inString = false;
+    } else if (char === '"' && depth > 0) {
+      inString = true;
+    } else if (char === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (char === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) blocks.push(text.slice(start, i + 1));
     }
-    return parsed;
-  } catch (error) {
-    return null;
   }
+  return blocks;
+}
+
+/**
+ * Read the model's move. Models sometimes answer, notice a mistake and answer again
+ * ("{...} Correction: ... {...}"), so the LAST well-formed move is the one they meant.
+ */
+export function parseModelResponse(content) {
+  if (typeof content !== 'string') return null;
+
+  for (const block of extractJsonObjects(content).reverse()) {
+    try {
+      const parsed = JSON.parse(block);
+      if (parsed.action !== 'play' && parsed.action !== 'pass') continue;
+      if (typeof parsed.explanation === 'string' && parsed.explanation.length > 100) {
+        parsed.explanation = parsed.explanation.substring(0, 97) + '...';
+      }
+      return parsed;
+    } catch {
+      // Not valid JSON; try the block before it.
+    }
+  }
+  return null;
 }
 
 function mapCardsFromHand(cardSpecs, aiHand) {

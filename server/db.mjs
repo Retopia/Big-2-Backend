@@ -147,6 +147,26 @@ export async function initDatabase() {
     -- New players start at 1000 ELO.
     ALTER TABLE ratings ALTER COLUMN rating SET DEFAULT 1000;
 
+    -- 'ranked' | 'casual' | 'ai' | 'daily'. Every match before this column existed
+    -- was ranked, because unranked games were not recorded.
+    ALTER TABLE matches ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'ranked';
+
+    CREATE TABLE IF NOT EXISTS daily_results (
+      day DATE NOT NULL,
+      participant_id TEXT NOT NULL,
+      user_id TEXT REFERENCES users(id),
+      display_name TEXT NOT NULL,
+      won BOOLEAN,
+      score INTEGER,
+      cards_left INTEGER,
+      plays INTEGER,
+      started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      finished_at TIMESTAMPTZ,
+      PRIMARY KEY (day, participant_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_results_participant
+      ON daily_results(participant_id, day DESC);
+
     CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id
       ON user_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_sessions_token_hash

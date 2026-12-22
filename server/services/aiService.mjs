@@ -1,11 +1,14 @@
 import { rooms } from "../state.mjs";
-import { broadcastGameState, broadcastGameEnd, broadcastRoomUpdate, broadcastRoomList } from "../utils/broadcast.mjs";
+import { broadcastGameState, broadcastRoomUpdate, broadcastRoomList } from "../utils/broadcast.mjs";
 import { generateRandomUsername } from "../utils/id.mjs";
 import { ensureUniqueName, PLAYER_NAME_MAX_LENGTH } from "../utils/nameValidation.mjs";
 import * as StandardAIStrategy from '../core/StandardAIStrategy.mjs';
 import * as LLMStrategy from '../core/LLMStrategy.mjs';
-import { recordGameResult } from "./ratingService.mjs";
-import { armTurnTimer, clearTurnTimer } from "./turnTimer.mjs";
+import { finishGame } from "./gameEnd.mjs";
+import { armTurnTimer } from "./turnTimer.mjs";
+
+const STANDARD_AI_DELAY_MS =
+  Number.parseInt(process.env.STANDARD_AI_DELAY_MS, 10) || 1000;
 
 /**
  * Handles the AI's turn logic with a delay for realism (standard AI only).
@@ -13,30 +16,24 @@ import { armTurnTimer, clearTurnTimer } from "./turnTimer.mjs";
 export function processAITurn(io, room) {
   if (!room?.gameState) return;
 
-  const current = room.gameState.getCurrentPlayer();
+  const game = room.gameState;
+  const current = game.getCurrentPlayer();
   if (!current?.isAI) return;
 
   // Add delay only for standard AI (LLM already has natural delay from API call)
-  const delay = current.difficulty === 'standard' ? 1000 : 0;
+  const delay = current.difficulty === 'standard' ? STANDARD_AI_DELAY_MS : 0;
   
   setTimeout(async () => {
     try {
-      const result = await room.gameState.handleAITurn(current);
-      if (!result) return;
+      // The game can end (someone leaves) or be replaced (play again) during the
+      // delay or while the model is thinking. Never apply a stale move.
+      if (room.gameState !== game) return;
+      const result = await game.handleAITurn(current);
+      if (!result || room.gameState !== game) return;
 
       // Game finished condition
       if (result.gameStatus === "finished") {
-        clearTurnTimer(room.name);
-        await recordGameResult(room, result.winner);
-        broadcastGameEnd(io, room, result.winner, room.gameState.scores);
-
-        setTimeout(() => {
-          room.status = "waiting";
-          room.gameState = null;
-          broadcastRoomUpdate(io, room);
-          broadcastRoomList(io, rooms);
-        }, 500);
-
+        await finishGame(io, room, result.winner);
         return;
       }
 
@@ -57,7 +54,7 @@ export function processAITurn(io, room) {
 /**
  * Adds an AI player to the specified room.
  */
-export function addAIPlayer(io, socket, roomName, difficulty, suppressBroadcast = false) {
+export function addAIPlayer(io, socket, roomName, difficulty, suppressBroadcast = false, fixedName = null) {
   const room = rooms.get(roomName);
   if (!room) {
     socket.emit("gameError", { message: "Room not found." });
@@ -80,7 +77,7 @@ export function addAIPlayer(io, socket, roomName, difficulty, suppressBroadcast 
     return;
   }
 
-  const baseName = "AI_" + generateRandomUsername();
+  const baseName = fixedName || "AI_" + generateRandomUsername();
   const aiName = ensureUniqueName(
     baseName,
     (candidate) => room.players.some((player) => player.name === candidate),
