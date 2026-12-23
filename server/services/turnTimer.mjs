@@ -81,6 +81,7 @@ function forfeitAfkPlayer(io, roomName, participantId) {
   if (current.id) {
     io.to(current.id).emit("forceLeave", {
       message: "You were removed from the game for being away too long.",
+      reconnect: true, // we hang up below, but they are welcome back
     });
     const afkSocket = io.sockets.sockets.get(current.id);
     if (afkSocket) {
