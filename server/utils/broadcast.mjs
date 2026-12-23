@@ -2,7 +2,7 @@
  * Send updated room list to all connected clients.
  */
 export function broadcastRoomList(io, rooms) {
-  io.emit("roomList", { rooms: [...rooms.values()].map(r => r.summary()) });
+  io.emit("roomList", { rooms: [...rooms.values()].filter(r => !r.isPrivate()).map(r => r.summary()) });
 }
 
 /**
@@ -55,13 +55,14 @@ export function broadcastRoomUpdate(io, room) {
       rating: player.rating || null,
     })),
     creatorID: room.creatorID,
+    mode: room.mode,
     rated: Boolean(room.rated),
   });
 }
 
 /**
- * Notify room of game end and reset state later.
+ * Tell the room how the game ended.
  */
-export function broadcastGameEnd(io, room, winner, scores) {
-  io.to(room.id).emit("gameEnded", { winner, scores });
+export function broadcastGameEnd(io, room, result) {
+  io.to(room.id).emit("gameEnded", result);
 }

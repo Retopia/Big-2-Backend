@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon server/index.mjs",
-    "test": "npm run test:ai && node server/tests/tests.mjs && npm run test:cards",
+    "test": "npm run test:ai && node server/tests/tests.mjs && npm run test:cards && npm run test:flow",
     "test:ai": "node server/tests/standardAIStrategy.test.mjs",
-    "test:cards": "node server/tests/cardRules.test.mjs"
+    "test:cards": "node server/tests/cardRules.test.mjs",
+    "test:flow": "node --test server/tests/gameFlow.test.mjs",
+    "test:integration": "node --test server/tests/integration.test.mjs"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -17,6 +19,7 @@
     "socket.io": "^4.8.1"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10"
+    "nodemon": "^3.1.10",
+    "socket.io-client": "^4.8.4"
   }
 }

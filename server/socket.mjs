@@ -6,13 +6,21 @@ import {
   broadcastRoomList,
   broadcastGameState,
   broadcastRoomUpdate,
-  broadcastGameEnd,
 } from "./utils/broadcast.mjs";
-import { generateRandomUsername } from "./utils/id.mjs";
+import { generateRandomUsername, generateUserId } from "./utils/id.mjs";
 import { Room } from "./core/Room.mjs";
 import { GameState } from "./core/GameState.mjs";
 import { addAIPlayer, processAITurn } from "./services/aiService.mjs";
-import { recordGameResult, recordAbandonment } from "./services/ratingService.mjs";
+import {
+  claimDailyAttempt,
+  createDailyRandom,
+  DAILY_AI_COUNT,
+  DAILY_AI_NAMES,
+  getDailyDay,
+  getDailyOverview,
+} from "./services/dailyService.mjs";
+import { finishGame } from "./services/gameEnd.mjs";
+import { recordAbandonment } from "./services/ratingService.mjs";
 import {
   ensureUniqueName,
   PLAYER_NAME_MAX_LENGTH,
@@ -79,9 +87,21 @@ async function resolveSocketIdentity(socket) {
 }
 
 export default function registerSocketHandlers(io) {
-  io.on("connection", async (socket) => {
+  // Look the account up BEFORE accepting the connection. Doing it inside the
+  // connection handler left a gap with no listeners attached, and anything a
+  // logged-in client sent in that gap was silently dropped.
+  io.use(async (socket, next) => {
+    try {
+      socket.data.identity = await resolveSocketIdentity(socket);
+      next();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  io.on("connection", (socket) => {
     console.log(`User connected: ${socket.id}`);
-    const identity = await resolveSocketIdentity(socket);
+    const { identity } = socket.data;
     const activeAnnouncement = announcementState.current;
     if (activeAnnouncement && activeAnnouncement.expiresAt > Date.now()) {
       socket.emit("announcement", activeAnnouncement);
@@ -170,6 +190,8 @@ export default function registerSocketHandlers(io) {
         authenticated: Boolean(player.userId),
         userId: player.userId,
         rating: player.rating || null,
+        // Lets a client that reconnects after a restart notice its game is gone.
+        roomName: player.room && rooms.has(player.room) ? player.room : null,
       });
     }
 
@@ -248,12 +270,14 @@ export default function registerSocketHandlers(io) {
       }
 
       endActiveGame(room);
+      // Room ids derive from the name, so a host who stayed subscribed would receive
+      // updates from whoever opened a room with the same name later.
+      socket.leave(room.id);
 
       if (room.creatorID === player.participantId) {
         removeCreatorRoom(room, `${player.name} (the host) left — the room was closed.`);
       } else {
         room.removePlayer(player.participantId);
-        socket.leave(room.id);
 
         if (room.isEmpty()) {
           rooms.delete(room.name);
@@ -429,6 +453,22 @@ export default function registerSocketHandlers(io) {
         return;
       }
 
+      // Opening a link must not silently create a room for a game that has ended.
+      // Daily rooms are solo, so to anyone else they don't exist.
+      const linkedRoom = rooms.get(roomValidation.value);
+      const isMember = Boolean(linkedRoom?.findPlayer(player.participantId));
+      if (
+        (!linkedRoom && payload?.mustExist === true) ||
+        (linkedRoom?.isPrivate() && !isMember)
+      ) {
+        socket.emit("joinError", {
+          code: "ROOM_NOT_FOUND",
+          roomName: roomValidation.value,
+          message: "This game has ended.",
+        });
+        return;
+      }
+
       const wantsRatedRoom = payload?.rated === true;
       if (wantsRatedRoom && !player.userId) {
         socket.emit("joinError", {
@@ -600,6 +640,69 @@ export default function registerSocketHandlers(io) {
       broadcastRoomList(io, rooms);
     });
 
+    /** Daily challenge standings, plus this player's own result and streak */
+    socket.on("requestDaily", async () => {
+      try {
+        socket.emit("dailyOverview", await getDailyOverview(player.participantId));
+      } catch (error) {
+        console.error("Unable to load daily challenge:", error);
+        socket.emit("dailyError", { message: "Unable to load the daily challenge." });
+      }
+    });
+
+    /** Start today's shared deal against the standard AI */
+    let startingDaily = false;
+    socket.on("startDaily", async (payload = {}) => {
+      if (startingDaily) return;
+      startingDaily = true;
+      try {
+        const claimed = validateAndClaimPlayerName(
+          identity.user?.username || payload?.playerName || player.name
+        );
+        if (!claimed.ok) {
+          socket.emit("dailyError", { message: claimed.error });
+          return;
+        }
+
+        const day = getDailyDay();
+        const counted = await claimDailyAttempt(day, player);
+        if (!socket.connected) return;
+
+        if (player.room) leaveRoomInternal(rooms.get(player.room));
+
+        const room = new Room(`Daily-${generateUserId().slice(0, 8)}`, player.participantId, {
+          mode: "daily",
+          dailyDay: day,
+        });
+        rooms.set(room.name, room);
+        room.addPlayer(player);
+        player.room = room.name;
+        socket.join(room.id);
+        for (let i = 0; i < DAILY_AI_COUNT; i++) {
+          addAIPlayer(io, socket, room.name, "standard", true, DAILY_AI_NAMES[i]);
+        }
+
+        room.status = "playing";
+        room.gameState = new GameState(room.players, { random: createDailyRandom(day) });
+        room.activeDaily = { day, participantId: player.participantId, counted };
+
+        emitSession();
+        socket.emit("assignUsername", { username: player.name });
+        socket.emit("dailyStarted", { roomName: room.name, day, counted });
+        broadcastRoomUpdate(io, room);
+        broadcastGameState(io, room);
+        armTurnTimer(io, room);
+        io.to(room.id).emit("gameStarted");
+        if (room.gameState.getCurrentPlayer().isAI) processAITurn(io, room);
+        broadcastRoomList(io, rooms);
+      } catch (error) {
+        console.error("Unable to start daily challenge:", error);
+        socket.emit("dailyError", { message: "Unable to start the daily challenge." });
+      } finally {
+        startingDaily = false;
+      }
+    });
+
     /** Add AI */
     socket.on("addAI", (payload = {}) => {
       const room = resolveRoomFromPayload(payload?.roomName);
@@ -626,6 +729,11 @@ export default function registerSocketHandlers(io) {
 
       if (room.creatorID !== player.participantId) {
         socket.emit("gameError", { message: "Only the creator can remove players." });
+        return;
+      }
+
+      if (room.isPrivate()) {
+        socket.emit("gameError", { message: "The daily challenge line-up is fixed." });
         return;
       }
 
@@ -696,16 +804,7 @@ export default function registerSocketHandlers(io) {
       }
 
       if (result.gameStatus === "finished") {
-        clearTurnTimer(room.name);
-        await recordGameResult(room, result.winner);
-        broadcastGameEnd(io, room, result.winner, room.gameState.scores);
-        setTimeout(() => {
-          if (!rooms.has(room.name)) return;
-          room.status = "waiting";
-          room.gameState = null;
-          broadcastRoomUpdate(io, room);
-          broadcastRoomList(io, rooms);
-        }, 500);
+        await finishGame(io, room, result.winner);
         return;
       }
 
@@ -756,7 +855,19 @@ export default function registerSocketHandlers(io) {
 
       try {
         room.status = "playing";
-        room.gameState = new GameState(room.players);
+        if (room.isPrivate()) {
+          // Replaying the day's deal is practice; only the first attempt counts.
+          room.gameState = new GameState(room.players, {
+            random: createDailyRandom(room.dailyDay),
+          });
+          room.activeDaily = {
+            day: room.dailyDay,
+            participantId: player.participantId,
+            counted: false,
+          };
+        } else {
+          room.gameState = new GameState(room.players);
+        }
       } catch (error) {
         room.status = "waiting";
         room.gameState = null;

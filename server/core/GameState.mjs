@@ -2,7 +2,8 @@ import * as CardGame from "./CardGame.mjs";
 import * as aiService from "../services/aiService.mjs";
 
 export class GameState {
-  constructor(players) {
+  /** `options.random` replaces Math.random for the shuffle (used by the daily deal). */
+  constructor(players, options = {}) {
     if (!Array.isArray(players) || players.length < 2 || players.length > 4) {
       throw new Error("Game requires 2 to 4 players.");
     }
@@ -12,6 +13,8 @@ export class GameState {
       throw new Error("Player names must be unique.");
     }
 
+    this.random = options.random || Math.random;
+    this.startedAt = Date.now();
     this.players = players;
     this.status = "playing";
     this.winner = null;
@@ -296,7 +299,7 @@ export class GameState {
   // Fisher-Yates shuffle
   shuffleDeck(deck) {
     for (let i = deck.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(this.random() * (i + 1));
       [deck[i], deck[j]] = [deck[j], deck[i]];
     }
     return deck;

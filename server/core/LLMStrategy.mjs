@@ -111,6 +111,7 @@ export async function decideMove(aiHand, lastPlayedHand, gameState = {}) {
     const parsed = parseModelResponse(content);
 
     if (!parsed) {
+      console.error('Unparseable LLM reply:', String(content).slice(0, 300));
       throw new Error('Unable to parse model response.');
     }
 
@@ -215,31 +216,70 @@ function formatCard(card) {
   return `${card.value}${card.suit}`;
 }
 
-function parseModelResponse(content) {
-  if (typeof content !== 'string') {
-    return null;
-  }
-
-  const sanitized = content
-    .replace(/```json/gi, '')
-    .replace(/```/g, '')
-    .trim();
-
-  const jsonMatch = sanitized.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    return null;
-  }
-
+function parseLenient(block) {
   try {
-    const parsed = JSON.parse(jsonMatch[0]);
-    // Truncate explanation if it's too long
-    if (parsed.explanation && parsed.explanation.length > 100) {
-      parsed.explanation = parsed.explanation.substring(0, 97) + '...';
-    }
-    return parsed;
-  } catch (error) {
-    return null;
+    return JSON.parse(block);
+  } catch {
+    return JSON.parse(quoteBareCards(block));
   }
+}
+
+/** Every balanced {...} block in the text, ignoring braces inside JSON strings. */
+function extractJsonObjects(text) {
+  const blocks = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (char === '\\') i++;
+      else if (char === '"') inString = false;
+    } else if (char === '"' && depth > 0) {
+      inString = true;
+    } else if (char === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (char === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) blocks.push(text.slice(start, i + 1));
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Models sometimes forget the quotes: "cards":[5♣, 10♥]. Add them back, but only inside
+ * the list: the explanation often mentions cards too.
+ */
+function quoteBareCards(json) {
+  return json.replace(/"cards"\s*:\s*\[([^\]]*)\]/, (_match, list) => {
+    const cards = list.match(/(?:10|[2-9JQKA])[♠♥♦♣]/g) || [];
+    return `"cards":${JSON.stringify(cards)}`;
+  });
+}
+
+/**
+ * Read the model's move. Models sometimes answer, notice a mistake and answer again
+ * ("{...} Correction: ... {...}"), so the LAST well-formed move is the one they meant.
+ */
+export function parseModelResponse(content) {
+  if (typeof content !== 'string') return null;
+
+  for (const block of extractJsonObjects(content).reverse()) {
+    try {
+      const parsed = parseLenient(block);
+      if (parsed.action !== 'play' && parsed.action !== 'pass') continue;
+      if (typeof parsed.explanation === 'string' && parsed.explanation.length > 100) {
+        parsed.explanation = parsed.explanation.substring(0, 97) + '...';
+      }
+      return parsed;
+    } catch {
+      // Not valid JSON; try the block before it.
+    }
+  }
+  return null;
 }
 
 function mapCardsFromHand(cardSpecs, aiHand) {

@@ -9,6 +9,9 @@ export class Room {
     this.status = "waiting";  // "waiting" | "playing" | "finished"
     this.gameState = null;    // Instance of GameState
     this.rated = Boolean(options.rated);
+    this.mode = options.mode || (this.rated ? "ranked" : "casual"); // + "ai" | "daily"
+    this.dailyDay = options.dailyDay || null; // which day's deal a daily room plays
+    this.activeDaily = null; // attempt in progress: { day, participantId, counted }
   }
 
   /** Add a player object */
@@ -34,6 +37,17 @@ export class Room {
 
     this.players.push(player);
     return { success: true };
+  }
+
+  /** Daily rooms are solo: nobody else may join, and they stay off the room list. */
+  isPrivate() {
+    return this.mode === "daily";
+  }
+
+  /** What an unranked game in this room should be filed under. */
+  recordMode() {
+    if (this.mode === "daily" || this.rated) return this.mode;
+    return this.players.filter((p) => !p.isAI).length === 1 ? "ai" : "casual";
   }
 
   /** Remove player by stable participant id */

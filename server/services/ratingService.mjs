@@ -143,10 +143,78 @@ export async function recordGameResult(room, winnerName) {
         (deltas.get(player.userId) || 0);
     }
 
-    return { matchId, rated: true };
+    const changes = new Map(
+      humanPlayers.map((player) => {
+        const ratingBefore = ratingsBefore.get(player.userId) || DEFAULT_RATING;
+        const ratingDelta = deltas.get(player.userId) || 0;
+        return [player.name, { ratingBefore, ratingAfter: ratingBefore + ratingDelta, ratingDelta }];
+      })
+    );
+
+    return { matchId, rated: true, changes };
   } catch (error) {
     if (error?.code !== "DATABASE_UNAVAILABLE") {
       console.error("Failed to record rated game:", error);
+    }
+    return null;
+  }
+}
+
+/**
+ * Record an unranked game (casual, vs AI or daily) for anyone in it who has an
+ * account. Ratings and ranked win/loss totals are untouched.
+ */
+export async function recordUnratedResult(game, standings) {
+  if (game?.rated || !hasDatabaseConfig()) return null;
+  if (!game.players.some((player) => player.userId)) return null;
+
+  const matchId = generateUserId();
+  const winnerName = standings[0].name;
+  const winner = game.players.find((player) => player.name === winnerName);
+
+  try {
+    await withTransaction(async (client) => {
+      await client.query(
+        `
+          INSERT INTO matches
+            (id, room_name, player_count, rated, mode, winner_user_id, started_at, ended_at)
+          VALUES ($1, $2, $3, FALSE, $4, $5, $6, NOW())
+        `,
+        [
+          matchId,
+          game.name,
+          game.players.length,
+          game.mode,
+          winner?.userId || null,
+          new Date(game.startedAt),
+        ]
+      );
+
+      for (const row of standings) {
+        const player = game.players.find((candidate) => candidate.name === row.name);
+        await client.query(
+          `
+            INSERT INTO match_participants (
+              id, match_id, user_id, guest_display_name, display_name, placement, cards_remaining
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+          `,
+          [
+            generateUserId(),
+            matchId,
+            player.userId || null,
+            player.isAI || player.userId ? null : player.name,
+            player.name,
+            row.placement,
+            row.cardsLeft,
+          ]
+        );
+      }
+    });
+    return { matchId };
+  } catch (error) {
+    if (error?.code !== "DATABASE_UNAVAILABLE") {
+      console.error("Failed to record unranked game:", error);
     }
     return null;
   }
