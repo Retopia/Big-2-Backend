@@ -388,6 +388,7 @@ export default function registerSocketHandlers(io) {
           broadcastRoomUpdate(io, room);
           if (room.status === "playing") {
             broadcastGameState(io, room);
+            socket.emit("gameStarted"); // a refreshed page would otherwise show the lobby
             const current = room.gameState?.getCurrentPlayer?.();
             if (current && !current.isAI && current.participantId === player.participantId) {
               // Reconnecting on your own turn: hand back a fresh clock.
@@ -550,6 +551,7 @@ export default function registerSocketHandlers(io) {
       // Existing participant rejoining mid-game: resync them to the live game.
       if (existingPlayer && room.status === "playing") {
         broadcastGameState(io, room);
+        socket.emit("gameStarted");
         resyncTurnTimer(io, room, socket.id);
       }
 
@@ -640,10 +642,24 @@ export default function registerSocketHandlers(io) {
       broadcastRoomList(io, rooms);
     });
 
+    /**
+     * Today's scoring game, if this player wandered off to another page mid-game.
+     * It stays open until their turn clock runs out, so they can pick it up again.
+     */
+    function findOpenDaily() {
+      const room = player.room ? rooms.get(player.room) : null;
+      const open =
+        room?.status === "playing" &&
+        room.activeDaily?.counted &&
+        room.activeDaily.day === getDailyDay();
+      return open ? room : null;
+    }
+
     /** Daily challenge standings, plus this player's own result and streak */
     socket.on("requestDaily", async () => {
       try {
-        socket.emit("dailyOverview", await getDailyOverview(player.participantId));
+        const overview = await getDailyOverview(player.participantId);
+        socket.emit("dailyOverview", { ...overview, inProgress: Boolean(findOpenDaily()) });
       } catch (error) {
         console.error("Unable to load daily challenge:", error);
         socket.emit("dailyError", { message: "Unable to load the daily challenge." });
@@ -665,6 +681,18 @@ export default function registerSocketHandlers(io) {
         }
 
         const day = getDailyDay();
+        // Starting again must not throw away the attempt that counts.
+        const openRoom = findOpenDaily();
+        if (openRoom) {
+          socket.join(openRoom.id);
+          socket.emit("dailyStarted", { roomName: openRoom.name, day, counted: true, resumed: true });
+          broadcastRoomUpdate(io, openRoom);
+          broadcastGameState(io, openRoom);
+          socket.emit("gameStarted");
+          resyncTurnTimer(io, openRoom, socket.id);
+          return;
+        }
+
         const counted = await claimDailyAttempt(day, player);
         if (!socket.connected) return;
 

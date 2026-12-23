@@ -105,6 +105,26 @@ test("AI game ends with full standings, is saved, and can be replayed", options,
   await once(s, "gameStarted");
 });
 
+test("refreshing mid-game brings the table back", options, async () => {
+  const guestSessionId = `guest_${uid()}`;
+  const s = await connect({ guestSessionId });
+  const roomName = `AI-Game-${uid()}`;
+  const dealt = once(s, "gameStateUpdate");
+  s.emit("startAIGame", { roomName, playerName: s.name, aiCount: 3 });
+  await dealt;
+  s.disconnect();
+
+  const back = io(base, { auth: { guestSessionId }, forceNew: true });
+  sockets.push(back);
+  const started = once(back, "gameStarted"), state = once(back, "gameStateUpdate");
+  back.emit("joinOrReconnect", { username: s.name });
+  await started;
+  assert.ok((await state).hand.length > 0);
+  const again = once(back, "gameStarted");
+  back.emit("joinRoom", { roomName, playerName: s.name, mustExist: true });
+  await again;
+});
+
 test("ranked game reports Elo changes that sum to zero", options, async () => {
   const accounts = await Promise.all([register(), register()]);
   const [a, b] = await Promise.all(accounts.map((x) => connect({ token: x.token })));
@@ -166,8 +186,18 @@ test("daily: same deal for all, first try counts, replay does not, room is priva
   assert.ok(overview.leaderboard.some((r) => r.isYou));
   assert.ok(!JSON.stringify(overview).includes("guest:"), "guest ids must not leak");
 
+  // Wandering off and starting again returns to the game that counts, not a new one.
+  b.emit("requestDaily");
+  assert.equal((await once(b, "dailyOverview")).inProgress, true);
+  const resumed = once(b, "dailyStarted"), resumedState = once(b, "gameStateUpdate");
+  b.emit("startDaily", { playerName: b.name });
+  assert.deepEqual(await resumed, { ...startB, resumed: true });
+  assert.deepEqual((await resumedState).hand, stateB.hand);
+
   // Quitting spends the attempt.
   b.emit("leaveRoom");
+  b.emit("requestDaily");
+  assert.equal((await once(b, "dailyOverview")).inProgress, false);
   const again = once(b, "dailyStarted");
   b.emit("startDaily", { playerName: b.name });
   assert.equal((await again).counted, false);
